@@ -1,0 +1,6 @@
+wb-telegram-bot/
+├── .env                    # Токены и настройки
+├── requirements.txt       # Зависимости
+├── bot.py                # Основной код бота
+├── wb_client.py          # Клиент для WB API
+└── database.py           # Работа с БД
