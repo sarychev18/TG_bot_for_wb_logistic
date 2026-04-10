@@ -1,5 +1,7 @@
 # для чтения файла .env и получения токена (он в .env)
 import os
+import csv
+import io
 
 # Модуль os позволяет выполнять операции с файлами и директориями, получать
 # информацию о файлах и папках (размер, права доступа, время модификации),
@@ -8,6 +10,7 @@ import os
 
 # 2. Импортируем Bot и Dispatcher из aiogram
 from aiogram import Bot, Dispatcher
+from aiogram.types import BufferedInputFile
 # Bot - основной класс для взаимодействия с Telegram API
 # Dispatcher - обработчик входящих сообщений и команд
 # Обязательно: без них бот не сможет работать
@@ -99,10 +102,68 @@ async def cmd_help(message: Message) -> None:
         "/start — Приветствие\n"
         "/help — Это сообщение\n"
         "/stocks — Остатки товаров на складах WB (FBO)\n"
+        "/export — Скачать отчёт в CSV (Excel)\n"
     )
     await message.answer(help_text)
 
 dp.message.register(cmd_help, Command("help"))
+
+# Кэш последних данных для /export
+last_stocks_cache = {"data": None}
+
+async def cmd_export(message: Message) -> None:
+    """Обработчик команды /export — экспорт остатков в CSV"""
+    if not last_stocks_cache["data"]:
+        await message.answer("❌ Сначала выполните /stocks для получения данных")
+        return
+
+    stocks = last_stocks_cache["data"]
+
+    if not stocks:
+        await message.answer("📭 Нет данных об остатках")
+        return
+
+    try:
+        # Группируем по артикулу
+        by_article = {}
+        total_stock = 0
+        total_in_way = 0
+        for item in stocks:
+            key = item.get("vendorCode") or str(item.get("nmId", "?"))
+            if key not in by_article:
+                by_article[key] = {"stock": 0, "in_way": 0, "warehouses": 0, "name": item.get("name", "")}
+            by_article[key]["stock"] += item["stock"]
+            by_article[key]["in_way"] += item.get("inWayToClient", 0)
+            by_article[key]["warehouses"] += 1
+            total_stock += item["stock"]
+            total_in_way += item.get("inWayToClient", 0)
+
+        # Формируем CSV
+        output = io.StringIO()
+        writer = csv.writer(output, delimiter=";")
+        writer.writerow(["Артикул", "Название", "Остаток", "В пути", "Складов"])
+        
+        sorted_articles = sorted(by_article.items(), key=lambda x: x[1]["stock"], reverse=True)
+        for vendor_code, data in sorted_articles:
+            writer.writerow([
+                vendor_code,
+                data["name"],
+                data["stock"],
+                data["in_way"],
+                data["warehouses"]
+            ])
+
+        csv_bytes = output.getvalue().encode("utf-8-sig")
+        csv_file = BufferedInputFile(csv_bytes, filename="stocks.csv")
+        await message.answer_document(
+            document=csv_file,
+            caption=f"📦 Остатки FBO: {total_stock} шт. ({len(by_article)} позиций)"
+        )
+
+    except Exception as e:
+        await message.answer(f"❌ Ошибка:\n{str(e)}")
+
+dp.message.register(cmd_export, Command("export"))
 
 async def cmd_stocks(message: Message) -> None:
     """
@@ -117,11 +178,14 @@ async def cmd_stocks(message: Message) -> None:
         return
     
     # Показываем что бот думает
-    thinking_msg = await message.answer("📊 Запрашиваю остатки с WB...")
+    await message.answer("📊 Запрашиваю остатки с WB...")
 
     try:
         # Получаем данные от WB с названиями
         stocks = await wb_client.get_stocks_with_names()
+
+        # Сохраняем в кэш для /export
+        last_stocks_cache["data"] = stocks
 
         if not stocks:
             await message.answer("📭 Нет данных об остатках")
